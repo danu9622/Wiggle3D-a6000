@@ -1,0 +1,727 @@
+package com.wiggle3d.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.hardware.Camera;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import com.sony.scalar.hardware.CameraEx;
+import com.sony.scalar.sysutil.ScalarInput;
+
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
+
+/**
+ * Wiggle 3D for Sony a6000 (OpenMemories / PMCA app).
+ *
+ * READY      live view + centre box. LEFT/RIGHT = frames, UP/DOWN = seconds between shots.
+ * SHOOTING   takes N shots; beeps after each one so you slide the camera.
+ * PROCESSING reads the new JPEGs from DCIM at 1/8 size, lines them up on the centre box, writes WIGGLE/WIGxxxx.GIF
+ * RESULT     plays the wiggle on screen. SHUTTER/ENTER = new one, TRASH = exit.
+ */
+public class WiggleActivity extends Activity implements SurfaceHolder.Callback, CameraEx.ShutterListener {
+
+    private static final int READY = 0, SHOOTING = 1, PROCESSING = 2, RESULT = 3, ERROR = 4;
+    private static final int MIN_FRAMES = 2, MAX_FRAMES = 6;
+    private static final int[] INTERVALS_MS = { 500, 1000, 1500, 2000, 3000, 4000, 5000 };
+    private static final int GIF_DELAY_CS = 12;      // 0.12 s per frame
+    private static final int TARGET_WIDTH = 720;     // GIF width before crop
+
+    private final Handler handler = new Handler();
+
+    private CameraEx cameraEx;
+    private Camera camera;
+    private SurfaceView surfaceView;
+    private SurfaceHolder surfaceHolder;
+    private boolean surfaceReady;
+
+    private TextView topText, centerText, bottomText;
+    private ImageView resultView;
+    private BoxOverlay boxOverlay;
+
+    private int state = READY;
+    private int frames = 4;
+    private int intervalIdx = 2;
+    private int shotsTaken;
+    private HashSet<String> baselineFiles;
+    private int countdownMs;
+
+    private Bitmap[] previewFrames;
+    private int previewPos;
+    private ToneGenerator tone;
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Log.i("onCreate");
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            private final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+            public void uncaughtException(Thread t, Throwable e) {
+                Log.e("CRASH in " + t.getName(), e);
+                if (prev != null) prev.uncaughtException(t, e);
+            }
+        });
+
+        SharedPreferences sp = getSharedPreferences("wiggle", Context.MODE_PRIVATE);
+        frames = clamp(sp.getInt("frames", 4), MIN_FRAMES, MAX_FRAMES);
+        intervalIdx = clamp(sp.getInt("interval", 2), 0, INTERVALS_MS.length - 1);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        surfaceView = new SurfaceView(this);
+        surfaceHolder = surfaceView.getHolder();
+        surfaceHolder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
+        root.addView(surfaceView, match());
+
+        resultView = new ImageView(this);
+        resultView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        resultView.setBackgroundColor(Color.BLACK);
+        resultView.setVisibility(View.GONE);
+        root.addView(resultView, match());
+
+        boxOverlay = new BoxOverlay(this);
+        root.addView(boxOverlay, match());
+
+        topText = label(18, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        root.addView(topText, wrap(Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        centerText = label(40, Gravity.CENTER);
+        root.addView(centerText, wrap(Gravity.CENTER));
+        bottomText = label(16, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        root.addView(bottomText, wrap(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+
+        setContentView(root);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Log.i("onResume");
+        notifyAppInfo();
+        setAutoPowerOff(false);
+        try {
+            cameraEx = CameraEx.open(0, null);
+            cameraEx.setShutterListener(this);
+            camera = cameraEx.getNormalCamera();
+            try {
+                CameraEx.AutoPictureReviewControl review = new CameraEx.AutoPictureReviewControl();
+                cameraEx.setAutoPictureReviewControl(review);
+                review.setPictureReviewTime(0);
+            } catch (Throwable t) {
+                Log.e("review control", t);
+            }
+            try {
+                Camera.Parameters params = camera.getParameters();
+                CameraEx.ParametersModifier mod = cameraEx.createParametersModifier(params);
+                mod.setDriveMode(CameraEx.ParametersModifier.DRIVE_MODE_SINGLE);
+                camera.setParameters(params);
+            } catch (Throwable t) {
+                Log.e("drive mode", t);
+            }
+        } catch (Throwable t) {
+            Log.e("camera open", t);
+            showError("Camera could not be opened");
+            return;
+        }
+        surfaceHolder.addCallback(this);
+        if (surfaceReady) startPreview();
+        try {
+            tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
+        } catch (Throwable t) {
+            Log.e("tone", t);
+        }
+        if (state != PROCESSING && state != RESULT) setState(READY);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.i("onPause");
+        handler.removeCallbacksAndMessages(null);
+        if (state == SHOOTING) state = READY;
+        surfaceHolder.removeCallback(this);
+        if (camera != null) {
+            try { camera.stopPreview(); } catch (Throwable ignored) { }
+            camera = null;
+        }
+        if (cameraEx != null) {
+            try {
+                cameraEx.setShutterListener(null);
+                cameraEx.setAutoPictureReviewControl(null);
+                cameraEx.release();
+            } catch (Throwable t) {
+                Log.e("release", t);
+            }
+            cameraEx = null;
+        }
+        if (tone != null) { tone.release(); tone = null; }
+        setAutoPowerOff(true);
+    }
+
+    // ------------------------------------------------------------------ surface
+
+    public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
+        if (state == READY || state == SHOOTING) startPreview();
+    }
+
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+
+    public void surfaceDestroyed(SurfaceHolder holder) { surfaceReady = false; }
+
+    private void startPreview() {
+        if (camera == null || !surfaceReady) return;
+        try {
+            camera.setPreviewDisplay(surfaceHolder);
+            camera.startPreview();
+        } catch (Throwable t) {
+            Log.e("startPreview", t);
+        }
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        int sc = event.getScanCode();
+        switch (sc) {
+            case ScalarInput.ISV_KEY_DELETE:
+            case ScalarInput.ISV_KEY_SK2:
+            case ScalarInput.ISV_KEY_MENU:
+            case ScalarInput.ISV_KEY_SK1:
+                return true; // handled on key up
+            case ScalarInput.ISV_KEY_S1_1:
+                if (state == READY && camera != null) {
+                    try { camera.autoFocus(null); } catch (Throwable t) { Log.e("af", t); }
+                }
+                return true;
+            case ScalarInput.ISV_KEY_S1_2:
+                return true;
+            case ScalarInput.ISV_KEY_S2:
+                if (event.getRepeatCount() == 0) {
+                    if (state == READY) startSequence();
+                    else if (state == RESULT || state == ERROR) backToReady();
+                }
+                return true;
+            case ScalarInput.ISV_KEY_ENTER:
+                if (state == RESULT || state == ERROR) backToReady();
+                return true;
+            case ScalarInput.ISV_KEY_LEFT:
+                if (state == READY) { frames = clamp(frames - 1, MIN_FRAMES, MAX_FRAMES); saveSettings(); updateReadyText(); }
+                return true;
+            case ScalarInput.ISV_KEY_RIGHT:
+                if (state == READY) { frames = clamp(frames + 1, MIN_FRAMES, MAX_FRAMES); saveSettings(); updateReadyText(); }
+                return true;
+            case ScalarInput.ISV_KEY_UP:
+            case ScalarInput.ISV_DIAL_1_CLOCKWISE:
+                if (state == READY) { intervalIdx = clamp(intervalIdx + 1, 0, INTERVALS_MS.length - 1); saveSettings(); updateReadyText(); }
+                return true;
+            case ScalarInput.ISV_KEY_DOWN:
+            case ScalarInput.ISV_DIAL_1_COUNTERCW:
+                if (state == READY) { intervalIdx = clamp(intervalIdx - 1, 0, INTERVALS_MS.length - 1); saveSettings(); updateReadyText(); }
+                return true;
+            default:
+                return super.onKeyDown(keyCode, event);
+        }
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        int sc = event.getScanCode();
+        switch (sc) {
+            case ScalarInput.ISV_KEY_DELETE:
+            case ScalarInput.ISV_KEY_SK2:
+            case ScalarInput.ISV_KEY_MENU:
+            case ScalarInput.ISV_KEY_SK1:
+                if (state == SHOOTING) {
+                    abortSequence("Cancelled");
+                } else if (state != PROCESSING) {
+                    finish();
+                }
+                return true;
+            case ScalarInput.ISV_KEY_S1_1:
+                if (state == READY && camera != null) {
+                    try { camera.cancelAutoFocus(); } catch (Throwable ignored) { }
+                }
+                return true;
+            case ScalarInput.ISV_KEY_S1_2:
+            case ScalarInput.ISV_KEY_S2:
+            case ScalarInput.ISV_KEY_ENTER:
+            case ScalarInput.ISV_KEY_LEFT:
+            case ScalarInput.ISV_KEY_RIGHT:
+            case ScalarInput.ISV_KEY_UP:
+            case ScalarInput.ISV_KEY_DOWN:
+            case ScalarInput.ISV_DIAL_1_CLOCKWISE:
+            case ScalarInput.ISV_DIAL_1_COUNTERCW:
+                return true;
+            default:
+                return super.onKeyUp(keyCode, event);
+        }
+    }
+
+    // ------------------------------------------------------------------ shooting
+
+    private void startSequence() {
+        if (cameraEx == null) return;
+        logMem("start");
+        Log.i("start sequence: frames=" + frames + " interval=" + INTERVALS_MS[intervalIdx]);
+        baselineFiles = listJpegs();
+        Log.i("DCIM has " + baselineFiles.size() + " JPEGs before shooting");
+        shotsTaken = 0;
+        setState(SHOOTING);
+        takeShot();
+    }
+
+    private void takeShot() {
+        if (state != SHOOTING || cameraEx == null) return;
+        centerText.setText("SHOT " + (shotsTaken + 1) + "/" + frames);
+        bottomText.setText("hold still...   TRASH = cancel");
+        shotsTaken++;
+        try {
+            cameraEx.burstableTakePicture();
+        } catch (Throwable t) {
+            Log.e("takePicture", t);
+            abortSequence("Could not take picture");
+        }
+    }
+
+    /** Called by the camera after each exposure (may be on another thread). */
+    public void onShutter(final int status, CameraEx cam) {
+        handler.post(new Runnable() {
+            public void run() { afterShot(status); }
+        });
+    }
+
+    private void afterShot(int status) {
+        Log.i("onShutter status=" + status + " shot=" + shotsTaken);
+        if (cameraEx != null) {
+            try { cameraEx.cancelTakePicture(); } catch (Throwable t) { Log.e("cancelTakePicture", t); }
+        }
+        if (state != SHOOTING) return;
+        if (status != CameraEx.ShutterListener.STATUS_OK) {
+            abortSequence("Shot failed (status " + status + ")");
+            return;
+        }
+        if (shotsTaken >= frames) {
+            beep(ToneGenerator.TONE_PROP_ACK, 400);
+            startProcessing();
+            return;
+        }
+        beep(ToneGenerator.TONE_PROP_BEEP, 150);
+        handler.postDelayed(new Runnable() {
+            public void run() { startPreview(); }
+        }, 150);
+        countdownMs = INTERVALS_MS[intervalIdx];
+        tickCountdown();
+    }
+
+    private void tickCountdown() {
+        if (state != SHOOTING) return;
+        if (countdownMs <= 0) {
+            takeShot();
+            return;
+        }
+        centerText.setText("SLIDE  >>>\n" + (shotsTaken + 1) + "/" + frames + "   "
+                + String.format(Locale.US, "%.1f", countdownMs / 1000f) + "s");
+        bottomText.setText("move the camera sideways, then hold still");
+        int step = Math.min(100, countdownMs);
+        countdownMs -= step;
+        handler.postDelayed(new Runnable() {
+            public void run() { tickCountdown(); }
+        }, step);
+    }
+
+    private void abortSequence(String why) {
+        Log.i("abort: " + why);
+        handler.removeCallbacksAndMessages(null);
+        if (cameraEx != null) {
+            try { cameraEx.cancelTakePicture(); } catch (Throwable ignored) { }
+        }
+        startPreview();
+        setState(READY);
+        topText.setText(why);
+    }
+
+    // ------------------------------------------------------------------ processing
+
+    private void startProcessing() {
+        setState(PROCESSING);
+        if (camera != null) {
+            try { camera.stopPreview(); } catch (Throwable ignored) { }
+        }
+        final int n = frames;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    process(n);
+                } catch (final Throwable t) {
+                    Log.e("processing", t);
+                    handler.post(new Runnable() {
+                        public void run() {
+                            showError(t instanceof OutOfMemoryError ? "Out of memory - try fewer frames" : "Processing failed - see WIGGLE/LOG.TXT");
+                        }
+                    });
+                }
+            }
+        }, "wiggle-process").start();
+    }
+
+    private void process(int n) throws Exception {
+        long t0 = System.currentTimeMillis();
+        progress("Waiting for photos...");
+
+        // 1. find the n new JPEG files in DCIM
+        ArrayList<String> fresh = new ArrayList<String>();
+        long deadline = System.currentTimeMillis() + 20000;
+        while (true) {
+            fresh.clear();
+            for (String f : listJpegs()) if (!baselineFiles.contains(f)) fresh.add(f);
+            if (fresh.size() >= n || System.currentTimeMillis() > deadline) break;
+            Thread.sleep(400);
+        }
+        Collections.sort(fresh);
+        Log.i("new JPEGs: " + fresh);
+        if (fresh.size() < n) throw new IllegalStateException("only " + fresh.size() + " of " + n
+                + " new JPEGs in DCIM - is the camera set to JPEG or RAW+JPEG?");
+        while (fresh.size() > n) fresh.remove(0);  // keep the newest n, oldest first
+        Thread.sleep(500);                          // let the last file finish writing
+
+        // 2. load small versions, stored as 16-bit RGB555 (half the memory of ARGB)
+        int w = 0, h = 0;
+        short[][] px = new short[n][];
+        for (int i = 0; i < n; i++) {
+            progress("Loading " + (i + 1) + "/" + n);
+            System.gc();
+            Bitmap b = loadSmall(fresh.get(i));
+            if (b == null) throw new IllegalStateException("could not read picture " + fresh.get(i));
+            if (i == 0) { w = b.getWidth(); h = b.getHeight(); }
+            if (b.getWidth() != w || b.getHeight() != h) {
+                Bitmap s = Bitmap.createScaledBitmap(b, w, h, true);
+                b.recycle();
+                b = s;
+            }
+            px[i] = new short[w * h];
+            int[] row = new int[w];
+            for (int y = 0; y < h; y++) {
+                b.getPixels(row, 0, w, 0, y, w, 1);
+                int o = y * w;
+                for (int x = 0; x < w; x++) px[i][o + x] = Aligner.pack(row[x]);
+            }
+            b.recycle();
+            logMem("frame " + (i + 1));
+        }
+        Log.i("loaded " + n + " frames " + w + "x" + h + " in " + (System.currentTimeMillis() - t0) + "ms");
+
+        // 3. align on the centre box
+        progress("Lining up...");
+        System.gc();
+        Aligner.Result r = Aligner.align(px, w, h);
+        StringBuilder sb = new StringBuilder("shifts:");
+        for (int i = 0; i < n; i++) sb.append(" (").append(r.dx[i]).append(",").append(r.dy[i]).append(")");
+        Log.i(sb + " crop=" + r.cropW + "x" + r.cropH);
+
+        // 4. bounce order 1-2-3-4-3-2
+        int len = n > 2 ? 2 * n - 2 : n;
+        int[] order = new int[len];
+        for (int i = 0; i < len; i++) order[i] = i < n ? i : 2 * n - 2 - i;
+        int[] ox = new int[n], oy = new int[n];
+        for (int i = 0; i < n; i++) { ox[i] = r.offX(i); oy[i] = r.offY(i); }
+
+        // 5. write GIF
+        progress("Saving GIF...");
+        System.gc();
+        File out = nextFile();
+        OutputStream os = new BufferedOutputStream(new FileOutputStream(out), 16384);
+        try {
+            GifEncoder.write(os, px, w, ox, oy, r.cropW, r.cropH, order, GIF_DELAY_CS);
+        } finally {
+            os.close();
+        }
+        Log.i("saved " + out + " (" + out.length() / 1024 + " KB) total " + (System.currentTimeMillis() - t0) + "ms");
+        logMem("after gif");
+
+        // 6. half-size on-screen preview (RGB_565)
+        int pw = r.cropW / 2, ph = r.cropH / 2;
+        Bitmap[] unique = new Bitmap[n];
+        int[] row = new int[pw];
+        for (int i = 0; i < n; i++) {
+            Bitmap bm = Bitmap.createBitmap(pw, ph, Bitmap.Config.RGB_565);
+            for (int y = 0; y < ph; y++) {
+                int o = (oy[i] + y * 2) * w + ox[i];
+                for (int x = 0; x < pw; x++) row[x] = Aligner.unpack(px[i][o + x * 2]);
+                bm.setPixels(row, 0, pw, 0, y, pw, 1);
+            }
+            unique[i] = bm;
+            px[i] = null;
+        }
+        final Bitmap[] prev = new Bitmap[len];
+        for (int i = 0; i < len; i++) prev[i] = unique[order[i]];
+        final String name = out.getName();
+        handler.post(new Runnable() {
+            public void run() { showResult(prev, name); }
+        });
+    }
+
+    private static void logMem(String where) {
+        Runtime rt = Runtime.getRuntime();
+        Log.i("mem " + where + ": used " + (rt.totalMemory() - rt.freeMemory()) / 1024 + " KB of max "
+                + rt.maxMemory() / 1024 + " KB");
+    }
+
+    /** Decodes a JPEG from the card at about TARGET_WIDTH (1/8 of 24 MP) as RGB_565. */
+    private Bitmap loadSmall(String path) throws InterruptedException {
+        for (int attempt = 0; attempt < 8; attempt++) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, o);
+            if (o.outWidth > 0) {
+                BitmapFactory.Options d = decodeOptions(o.outWidth);
+                Log.i("decoding " + path + " " + o.outWidth + "x" + o.outHeight + " at 1/" + d.inSampleSize);
+                Bitmap b = BitmapFactory.decodeFile(path, d);
+                if (b != null) return fitWidth(b);
+            }
+            Thread.sleep(500); // file may still be being written
+        }
+        return null;
+    }
+
+    private HashSet<String> listJpegs() {
+        HashSet<String> out = new HashSet<String>();
+        File dcim = new File(Environment.getExternalStorageDirectory(), "DCIM");
+        File[] dirs = dcim.listFiles();
+        if (dirs == null) {
+            Log.i("cannot list " + dcim);
+            return out;
+        }
+        for (File d : dirs) {
+            if (!d.isDirectory()) continue;
+            String[] names = d.list();
+            if (names == null) continue;
+            for (String name : names)
+                if (name.toUpperCase(Locale.US).endsWith(".JPG")) out.add(new File(d, name).getAbsolutePath());
+        }
+        return out;
+    }
+
+    private static BitmapFactory.Options decodeOptions(int srcWidth) {
+        int sample = 1;
+        while (srcWidth / (sample * 2) >= TARGET_WIDTH && sample < 8) sample *= 2;
+        BitmapFactory.Options d = new BitmapFactory.Options();
+        d.inSampleSize = sample;
+        d.inPreferredConfig = Bitmap.Config.RGB_565;
+        d.inPurgeable = true;
+        d.inInputShareable = true;
+        return d;
+    }
+
+    private static Bitmap fitWidth(Bitmap b) {
+        if (b.getWidth() <= TARGET_WIDTH * 5 / 4) return b;
+        int nh = b.getHeight() * TARGET_WIDTH / b.getWidth();
+        Bitmap s = Bitmap.createScaledBitmap(b, TARGET_WIDTH, nh, true);
+        b.recycle();
+        return s;
+    }
+
+    private File nextFile() {
+        File dir = Log.dir();
+        for (int i = 1; i < 10000; i++) {
+            File f = new File(dir, String.format(Locale.US, "WIG%04d.GIF", i));
+            if (!f.exists()) return f;
+        }
+        return new File(dir, "WIG" + System.currentTimeMillis() + ".GIF");
+    }
+
+    private void progress(final String msg) {
+        handler.post(new Runnable() {
+            public void run() { if (state == PROCESSING) centerText.setText(msg); }
+        });
+    }
+
+    // ------------------------------------------------------------------ result
+
+    private final Runnable animate = new Runnable() {
+        public void run() {
+            if (state != RESULT || previewFrames == null) return;
+            resultView.setImageBitmap(previewFrames[previewPos]);
+            previewPos = (previewPos + 1) % previewFrames.length;
+            handler.postDelayed(this, GIF_DELAY_CS * 10);
+        }
+    };
+
+    private void showResult(Bitmap[] prev, String name) {
+        previewFrames = prev;
+        previewPos = 0;
+        setState(RESULT);
+        topText.setText("Saved WIGGLE/" + name);
+        handler.post(animate);
+    }
+
+    private void backToReady() {
+        handler.removeCallbacks(animate);
+        resultView.setImageBitmap(null);
+        if (previewFrames != null) {
+            HashSet<Bitmap> done = new HashSet<Bitmap>();
+            for (Bitmap b : previewFrames) if (b != null && done.add(b)) b.recycle();
+            previewFrames = null;
+        }
+        setState(READY);
+        startPreview();
+    }
+
+    private void showError(String msg) {
+        setState(ERROR);
+        centerText.setText(msg);
+    }
+
+    // ------------------------------------------------------------------ ui
+
+    private void setState(int s) {
+        state = s;
+        boolean live = s == READY || s == SHOOTING;
+        surfaceView.setVisibility(live ? View.VISIBLE : View.INVISIBLE);
+        boxOverlay.setVisibility(live ? View.VISIBLE : View.GONE);
+        resultView.setVisibility(s == RESULT ? View.VISIBLE : View.GONE);
+        switch (s) {
+            case READY:
+                centerText.setText("");
+                updateReadyText();
+                break;
+            case SHOOTING:
+                topText.setText("WIGGLE 3D");
+                break;
+            case PROCESSING:
+                topText.setText("WIGGLE 3D");
+                centerText.setText("Working...");
+                bottomText.setText("please wait");
+                break;
+            case RESULT:
+                centerText.setText("");
+                bottomText.setText("SHUTTER = new wiggle    TRASH = exit");
+                break;
+            case ERROR:
+                topText.setText("WIGGLE 3D");
+                bottomText.setText("SHUTTER = try again    TRASH = exit");
+                break;
+        }
+    }
+
+    private void updateReadyText() {
+        topText.setText("WIGGLE 3D   frames " + frames + " (\u25C0\u25B6)   every "
+                + String.format(Locale.US, "%.1f", INTERVALS_MS[intervalIdx] / 1000f) + "s (\u25B2\u25BC)");
+        bottomText.setText("Put the subject in the box \u2022 SHUTTER = start \u2022 TRASH = exit");
+    }
+
+    private void beep(int toneType, int ms) {
+        try {
+            if (tone != null) tone.startTone(toneType, ms);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void saveSettings() {
+        getSharedPreferences("wiggle", Context.MODE_PRIVATE).edit()
+                .putInt("frames", frames).putInt("interval", intervalIdx).commit();
+    }
+
+    private TextView label(int sizeSp, int gravity) {
+        TextView t = new TextView(this);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(sizeSp);
+        t.setGravity(gravity);
+        t.setShadowLayer(3, 1, 1, Color.BLACK);
+        t.setPadding(12, 8, 12, 8);
+        return t;
+    }
+
+    private static FrameLayout.LayoutParams match() {
+        return new FrameLayout.LayoutParams(ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT);
+    }
+
+    private static FrameLayout.LayoutParams wrap(int gravity) {
+        return new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, gravity);
+    }
+
+    private static int clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    // ------------------------------------------------------------------ Sony system glue
+
+    private void notifyAppInfo() {
+        try {
+            Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
+            intent.putExtra("package_name", getComponentName().getPackageName());
+            intent.putExtra("class_name", getComponentName().getClassName());
+            sendBroadcast(intent);
+        } catch (Throwable t) {
+            Log.e("appinfo", t);
+        }
+    }
+
+    private void setAutoPowerOff(boolean enable) {
+        try {
+            Intent intent = new Intent();
+            intent.setAction("com.android.server.DAConnectionManagerService.apo");
+            intent.putExtra("apo_info", enable ? "APO/NORMAL" : "APO/NO");
+            sendBroadcast(intent);
+        } catch (Throwable t) {
+            Log.e("apo", t);
+        }
+    }
+
+    /** Draws the subject box in the middle of the live view. */
+    private static class BoxOverlay extends View {
+        private final Paint p = new Paint();
+
+        BoxOverlay(Context c) {
+            super(c);
+            p.setColor(Color.YELLOW);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(3);
+            p.setAntiAlias(true);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth(), h = getHeight();
+            // live view on the a6000 is 3:2 inside the panel; box is relative to the view
+            float bw = w * Aligner.BOX_W, bh = h * Aligner.BOX_H;
+            float l = (w - bw) / 2, t = (h - bh) / 2;
+            float c = Math.min(bw, bh) / 4;
+            // corner brackets
+            canvas.drawLine(l, t, l + c, t, p); canvas.drawLine(l, t, l, t + c, p);
+            canvas.drawLine(l + bw, t, l + bw - c, t, p); canvas.drawLine(l + bw, t, l + bw, t + c, p);
+            canvas.drawLine(l, t + bh, l + c, t + bh, p); canvas.drawLine(l, t + bh, l, t + bh - c, p);
+            canvas.drawLine(l + bw, t + bh, l + bw - c, t + bh, p); canvas.drawLine(l + bw, t + bh, l + bw, t + bh - c, p);
+            // centre cross
+            canvas.drawLine(w / 2f - 10, h / 2f, w / 2f + 10, h / 2f, p);
+            canvas.drawLine(w / 2f, h / 2f - 10, w / 2f, h / 2f + 10, p);
+        }
+    }
+}

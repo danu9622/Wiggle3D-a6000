@@ -1,0 +1,59 @@
+# Wiggle 3D – in-camera wiggle GIFs for the Sony a6000
+
+Unofficial PlayMemories-style app (built for the OpenMemories / PMCA-RE platform).
+Takes 2–6 shots while you slide the camera, lines them up on the subject and saves a looping GIF to the memory card.
+
+**Status: v0.4.** Shooting confirmed working on an a6000. v0.4 reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory, and its preview API returns nothing on the a6000).
+
+## Install
+
+1. Download `release/Wiggle3D-v0.4.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
+2. Connect USB and run:
+   ```
+   pmca-console install -f Wiggle3D-v0.4.apk
+   ```
+3. Open it: Menu → Application List → **Wiggle 3D**.
+
+To remove it later, look under Menu → Application List → Application Management → Delete.
+
+## Use
+
+| Button | Ready screen |
+|---|---|
+| ◀ ▶ | number of frames (2–6, default 4) |
+| ▲ ▼ / control wheel | seconds between shots (0.5–5 s) |
+| Half-press | autofocus |
+| Shutter | start |
+| Trash / Menu | exit (or cancel during shooting) |
+
+1. Use a tripod and slider. Put the camera in **M mode with manual focus**, so exposure and focus stay the same in every shot.
+2. Put the subject inside the yellow box in the middle.
+3. Press the shutter. After each shot you hear a beep and see **SLIDE >>>**. Slide the camera 1–2 cm (more for faraway scenes), then hold still before the next shot.
+4. After the last shot the app builds the GIF (about 5–20 s) and plays it on the screen.
+5. Shutter = make another one, Trash = exit.
+
+GIFs are saved as `WIGGLE/WIG0001.GIF`, `WIG0002.GIF`, … in the root of the memory card. Your normal photos are saved as usual in DCIM, so you can also rebuild the GIF on a PC at full resolution with `wiggle.py`.
+
+## If something goes wrong
+
+Everything is logged to **`WIGGLE/LOG.TXT`** on the memory card. Send that file back along with what you saw on screen.
+
+* **App freezes:** pull the battery. The camera boots normally.
+* **"only X of N pictures found":** shoot in JPEG or RAW+JPEG. Make sure the card isn't full.
+* **Subject doesn't stay still in the GIF:** the subject wasn't centred in the box, or the box also contained a lot of background. Get closer to the subject or use a plain background.
+* **No beep:** the shutter sound still marks each shot. Watch the on-screen countdown.
+
+## Build from source
+
+Ubuntu 24.04:
+```
+sudo apt install aapt dalvik-exchange zipalign apksigner android-sdk-platform-23 openjdk-17-jdk
+./build.sh
+```
+`stubs/` contains compile-only stand-ins for the Sony camera classes (signatures from ma1co/OpenMemories-Framework); they are not packaged, because the camera provides the real ones.
+
+`test/DesktopTest.java` runs the alignment + GIF encoder on a PC:
+```
+javac -d out src/com/wiggle3d/app/Aligner.java src/com/wiggle3d/app/GifEncoder.java test/DesktopTest.java
+java -cp out DesktopTest out.gif shot1.jpg shot2.jpg shot3.jpg shot4.jpg
+```

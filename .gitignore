@@ -1,0 +1,4 @@
+build/
+*.keystore
+*.idsig
+/Wiggle3D.apk
