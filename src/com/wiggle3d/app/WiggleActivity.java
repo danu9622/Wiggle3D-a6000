@@ -341,6 +341,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         startTries = 0;
         shotRetries = 0;
         logMem("start");
+        Log.i("free space on card: " + freeSpaceMb() + " MB");
         Log.i("start sequence: frames=" + frames + " interval=" + INTERVALS_MS[intervalIdx]);
         baselineFiles = listJpegs();
         Log.i("DCIM has " + baselineFiles.size() + " JPEGs before shooting");
@@ -367,7 +368,11 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                     public void run() { takeShot(); }
                 }, 600);
             } else {
-                abortSequence("Could not take picture - see WIGGLE/LOG.TXT");
+                logCameraState();
+                long freeMb = freeSpaceMb();
+                abortSequence(freeMb >= 0 && freeMb < 100
+                        ? "Memory card is full (" + freeMb + " MB free)"
+                        : "Camera refused the shot - set the mode dial to P/A/S/M and drive mode to Single");
             }
         }
     }
@@ -606,6 +611,30 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         Bitmap s = Bitmap.createScaledBitmap(b, TARGET_WIDTH, nh, true);
         b.recycle();
         return s;
+    }
+
+    private static long freeSpaceMb() {
+        try {
+            android.os.StatFs st = new android.os.StatFs(Environment.getExternalStorageDirectory().getPath());
+            return (long) st.getAvailableBlocks() * st.getBlockSize() / (1024 * 1024);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** Writes everything useful about why the camera might refuse to shoot. */
+    private void logCameraState() {
+        Log.i("free space on card: " + freeSpaceMb() + " MB, live view running=" + previewRunning
+                + ", surface ready=" + surfaceReady);
+        try {
+            if (camera != null) {
+                String flat = camera.getParameters().flatten();
+                // one key=value per line so it's readable
+                Log.i("camera parameters:\n    " + flat.replace(";", "\n    "));
+            }
+        } catch (Throwable t) {
+            Log.e("getParameters", t);
+        }
     }
 
     private File nextFile() {

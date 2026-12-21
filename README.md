@@ -3,14 +3,14 @@
 Unofficial PlayMemories-style app (built for the OpenMemories / PMCA-RE platform).
 Takes 2–6 shots while you slide the camera, lines them up on the subject and saves a looping GIF to the memory card.
 
-**Status: v0.6.** In-app gallery (v0.5); v0.6 makes sure live view is running before each shot, which fixes "Could not take picture". Shooting confirmed working on an a6000. v0.4 reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory, and its preview API returns nothing on the a6000).
+**Status: v0.7.** Logs card space and camera settings when a shot is refused. v0.6: In-app gallery (v0.5); v0.6 makes sure live view is running before each shot, which fixes "Could not take picture". Shooting confirmed working on an a6000. v0.4 reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory, and its preview API returns nothing on the a6000).
 
 ## Install
 
-1. Download `release/Wiggle3D-v0.6.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
+1. Download `release/Wiggle3D-v0.7.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
 2. Connect USB and run:
    ```
-   pmca-console install -f Wiggle3D-v0.6.apk
+   pmca-console install -f Wiggle3D-v0.7.apk
    ```
 3. Open it: Menu → Application List → **Wiggle 3D**.
 
