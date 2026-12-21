@@ -3,14 +3,14 @@
 Unofficial PlayMemories-style app (built for the OpenMemories / PMCA-RE platform).
 Takes 2–6 shots while you slide the camera, lines them up on the subject and saves a looping GIF to the memory card.
 
-**Status: v0.4.** Shooting confirmed working on an a6000. v0.4 reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory, and its preview API returns nothing on the a6000).
+**Status: v0.5.** Adds an in-app gallery. Shooting confirmed working on an a6000. v0.4 reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory, and its preview API returns nothing on the a6000).
 
 ## Install
 
-1. Download `release/Wiggle3D-v0.4.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
+1. Download `release/Wiggle3D-v0.5.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
 2. Connect USB and run:
    ```
-   pmca-console install -f Wiggle3D-v0.4.apk
+   pmca-console install -f Wiggle3D-v0.5.apk
    ```
 3. Open it: Menu → Application List → **Wiggle 3D**.
 
@@ -25,6 +25,9 @@ To remove it later, look under Menu → Application List → Application Managem
 | Half-press | autofocus |
 | Shutter | start |
 | Trash / Menu | exit (or cancel during shooting) |
+| ▶ Play or centre button | open the gallery |
+
+**Gallery:** ◀ ▶ (or the control wheel) browse your saved wiggles, newest first. Trash and then the centre button deletes one. Play, Menu or a half-press of the shutter goes back to shooting.
 
 1. Use a tripod and slider. Put the camera in **M mode with manual focus**, so exposure and focus stay the same in every shot.
 2. Put the subject inside the yellow box in the middle.

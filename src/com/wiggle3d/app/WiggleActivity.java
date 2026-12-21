@@ -44,10 +44,12 @@ import java.util.Locale;
  * SHOOTING   takes N shots; beeps after each one so you slide the camera.
  * PROCESSING reads the new JPEGs from DCIM at 1/8 size, lines them up on the centre box, writes WIGGLE/WIGxxxx.GIF
  * RESULT     plays the wiggle on screen. SHUTTER/ENTER = new one, TRASH = exit.
+ * GALLERY    PLAY (or centre button on the ready screen) browses saved GIFs: LEFT/RIGHT or wheel,
+ *            TRASH then ENTER deletes, PLAY/MENU/half-press goes back.
  */
 public class WiggleActivity extends Activity implements SurfaceHolder.Callback, CameraEx.ShutterListener {
 
-    private static final int READY = 0, SHOOTING = 1, PROCESSING = 2, RESULT = 3, ERROR = 4;
+    private static final int READY = 0, SHOOTING = 1, PROCESSING = 2, RESULT = 3, ERROR = 4, GALLERY = 5;
     private static final int MIN_FRAMES = 2, MAX_FRAMES = 6;
     private static final int[] INTERVALS_MS = { 500, 1000, 1500, 2000, 3000, 4000, 5000 };
     private static final int GIF_DELAY_CS = 12;      // 0.12 s per frame
@@ -73,7 +75,13 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     private int countdownMs;
 
     private Bitmap[] previewFrames;
+    private int[] previewDelaysMs;   // per-frame delays (gallery); null = GIF_DELAY_CS
     private int previewPos;
+
+    private File[] galleryFiles;     // newest first
+    private int galleryIdx;
+    private volatile int galleryToken; // bumps on every switch so stale loads are dropped
+    private boolean deleteArmed;
     private ToneGenerator tone;
 
     // ------------------------------------------------------------------ lifecycle
@@ -158,7 +166,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         } catch (Throwable t) {
             Log.e("tone", t);
         }
-        if (state != PROCESSING && state != RESULT) setState(READY);
+        if (state != PROCESSING && state != RESULT && state != GALLERY) setState(READY);
     }
 
     @Override
@@ -218,7 +226,14 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
             case ScalarInput.ISV_KEY_MENU:
             case ScalarInput.ISV_KEY_SK1:
                 return true; // handled on key up
+            case ScalarInput.ISV_KEY_PLAY:
+                if (event.getRepeatCount() == 0) {
+                    if (state == GALLERY) closeGallery();
+                    else if (state == READY || state == RESULT || state == ERROR) openGallery();
+                }
+                return true;
             case ScalarInput.ISV_KEY_S1_1:
+                if (state == GALLERY) { closeGallery(); return true; }
                 if (state == READY && camera != null) {
                     try { camera.autoFocus(null); } catch (Throwable t) { Log.e("af", t); }
                 }
@@ -233,20 +248,26 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                 return true;
             case ScalarInput.ISV_KEY_ENTER:
                 if (state == RESULT || state == ERROR) backToReady();
+                else if (state == READY) openGallery();          // backup in case PLAY is taken by the camera
+                else if (state == GALLERY && deleteArmed) deleteCurrentGif();
                 return true;
             case ScalarInput.ISV_KEY_LEFT:
                 if (state == READY) { frames = clamp(frames - 1, MIN_FRAMES, MAX_FRAMES); saveSettings(); updateReadyText(); }
+                else if (state == GALLERY) showGalleryItem(galleryIdx - 1);
                 return true;
             case ScalarInput.ISV_KEY_RIGHT:
                 if (state == READY) { frames = clamp(frames + 1, MIN_FRAMES, MAX_FRAMES); saveSettings(); updateReadyText(); }
+                else if (state == GALLERY) showGalleryItem(galleryIdx + 1);
                 return true;
             case ScalarInput.ISV_KEY_UP:
             case ScalarInput.ISV_DIAL_1_CLOCKWISE:
                 if (state == READY) { intervalIdx = clamp(intervalIdx + 1, 0, INTERVALS_MS.length - 1); saveSettings(); updateReadyText(); }
+                else if (state == GALLERY && sc == ScalarInput.ISV_DIAL_1_CLOCKWISE) showGalleryItem(galleryIdx + 1);
                 return true;
             case ScalarInput.ISV_KEY_DOWN:
             case ScalarInput.ISV_DIAL_1_COUNTERCW:
                 if (state == READY) { intervalIdx = clamp(intervalIdx - 1, 0, INTERVALS_MS.length - 1); saveSettings(); updateReadyText(); }
+                else if (state == GALLERY && sc == ScalarInput.ISV_DIAL_1_COUNTERCW) showGalleryItem(galleryIdx - 1);
                 return true;
             default:
                 return super.onKeyDown(keyCode, event);
@@ -263,6 +284,9 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
             case ScalarInput.ISV_KEY_SK1:
                 if (state == SHOOTING) {
                     abortSequence("Cancelled");
+                } else if (state == GALLERY) {
+                    if (sc == ScalarInput.ISV_KEY_DELETE || sc == ScalarInput.ISV_KEY_SK2) armDelete();
+                    else closeGallery();
                 } else if (state != PROCESSING) {
                     finish();
                 }
@@ -272,6 +296,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                     try { camera.cancelAutoFocus(); } catch (Throwable ignored) { }
                 }
                 return true;
+            case ScalarInput.ISV_KEY_PLAY:
             case ScalarInput.ISV_KEY_S1_2:
             case ScalarInput.ISV_KEY_S2:
             case ScalarInput.ISV_KEY_ENTER:
@@ -569,10 +594,11 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     private final Runnable animate = new Runnable() {
         public void run() {
-            if (state != RESULT || previewFrames == null) return;
+            if ((state != RESULT && state != GALLERY) || previewFrames == null) return;
             resultView.setImageBitmap(previewFrames[previewPos]);
+            int delay = previewDelaysMs != null ? previewDelaysMs[previewPos] : GIF_DELAY_CS * 10;
             previewPos = (previewPos + 1) % previewFrames.length;
-            handler.postDelayed(this, GIF_DELAY_CS * 10);
+            handler.postDelayed(this, Math.max(40, delay));
         }
     };
 
@@ -585,15 +611,129 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     private void backToReady() {
-        handler.removeCallbacks(animate);
-        resultView.setImageBitmap(null);
-        if (previewFrames != null) {
-            HashSet<Bitmap> done = new HashSet<Bitmap>();
-            for (Bitmap b : previewFrames) if (b != null && done.add(b)) b.recycle();
-            previewFrames = null;
-        }
+        clearPreview();
         setState(READY);
         startPreview();
+    }
+
+    private void clearPreview() {
+        handler.removeCallbacks(animate);
+        resultView.setImageBitmap(null);
+        recycleAll(previewFrames);
+        previewFrames = null;
+        previewDelaysMs = null;
+    }
+
+    private static void recycleAll(Bitmap[] frames) {
+        if (frames == null) return;
+        HashSet<Bitmap> done = new HashSet<Bitmap>();
+        for (Bitmap b : frames) if (b != null && done.add(b)) b.recycle();
+    }
+
+    // ------------------------------------------------------------------ gallery
+
+    private void openGallery() { openGallery(0); }
+
+    private void openGallery(int startIdx) {
+        clearPreview();
+        if (camera != null) {
+            try { camera.stopPreview(); } catch (Throwable ignored) { }
+        }
+        File[] list = Log.dir().listFiles();
+        ArrayList<File> gifs = new ArrayList<File>();
+        if (list != null)
+            for (File f : list) if (f.isFile() && f.getName().toUpperCase(Locale.US).endsWith(".GIF")) gifs.add(f);
+        Collections.sort(gifs, new java.util.Comparator<File>() {
+            public int compare(File a, File b) { return b.getName().compareToIgnoreCase(a.getName()); }
+        });
+        galleryFiles = gifs.toArray(new File[gifs.size()]);
+        Log.i("gallery: " + galleryFiles.length + " GIFs");
+        setState(GALLERY);
+        if (galleryFiles.length == 0) {
+            topText.setText("GALLERY");
+            centerText.setText("No wiggles yet");
+            bottomText.setText("PLAY / MENU = back");
+            return;
+        }
+        galleryIdx = -1;
+        showGalleryItem(startIdx);
+    }
+
+    private void closeGallery() {
+        galleryToken++;
+        galleryFiles = null;
+        deleteArmed = false;
+        backToReady();
+    }
+
+    private void showGalleryItem(int idx) {
+        if (galleryFiles == null || galleryFiles.length == 0) return;
+        idx = clamp(idx, 0, galleryFiles.length - 1);
+        if (idx == galleryIdx && previewFrames != null && !deleteArmed) return;
+        galleryIdx = idx;
+        deleteArmed = false;
+        clearPreview();
+        final File f = galleryFiles[idx];
+        topText.setText("GALLERY  " + (idx + 1) + "/" + galleryFiles.length + "   " + f.getName());
+        centerText.setText("Loading...");
+        bottomText.setText("\u25C0\u25B6 browse \u2022 TRASH = delete \u2022 PLAY = back");
+        final int token = ++galleryToken;
+        new Thread(new Runnable() {
+            public void run() { loadGalleryGif(f, token); }
+        }, "wiggle-gallery").start();
+    }
+
+    private void loadGalleryGif(File f, final int token) {
+        final ArrayList<Bitmap> bitmaps = new ArrayList<Bitmap>();
+        final ArrayList<Integer> delays = new ArrayList<Integer>();
+        String error = null;
+        try {
+            int[] size = GifDecoder.size(f);
+            int scale = 1;
+            if (size != null) while (size[0] / scale > 400 || size[1] / scale > 300) scale++;
+            GifDecoder.decode(f, scale, 16, new GifDecoder.FrameSink() {
+                public boolean frame(int[] argb, int w, int h, int delayCs, int index) {
+                    if (token != galleryToken) return false;
+                    bitmaps.add(Bitmap.createBitmap(argb, w, h, Bitmap.Config.RGB_565));
+                    delays.add(delayCs * 10);
+                    return true;
+                }
+            });
+            if (bitmaps.isEmpty()) error = "Empty GIF";
+        } catch (Throwable t) {
+            Log.e("gallery load " + f, t);
+            error = t instanceof OutOfMemoryError ? "Too big to preview" : "Can't open this GIF";
+        }
+        final Bitmap[] frames = bitmaps.toArray(new Bitmap[bitmaps.size()]);
+        final int[] ms = new int[delays.size()];
+        for (int i = 0; i < ms.length; i++) ms[i] = delays.get(i);
+        final String err = error;
+        handler.post(new Runnable() {
+            public void run() {
+                if (token != galleryToken || state != GALLERY) { recycleAll(frames); return; }
+                if (err != null) { recycleAll(frames); centerText.setText(err); return; }
+                centerText.setText("");
+                previewFrames = frames;
+                previewDelaysMs = ms;
+                previewPos = 0;
+                handler.post(animate);
+            }
+        });
+    }
+
+    private void armDelete() {
+        if (galleryFiles == null || galleryFiles.length == 0) return;
+        deleteArmed = true;
+        bottomText.setText("Delete " + galleryFiles[galleryIdx].getName() + "?   ENTER = yes   \u25C0\u25B6 = no");
+    }
+
+    private void deleteCurrentGif() {
+        File f = galleryFiles[galleryIdx];
+        boolean ok = f.delete();
+        Log.i("delete " + f + " -> " + ok);
+        deleteArmed = false;
+        openGallery(galleryIdx);
+        if (!ok) bottomText.setText("Could not delete " + f.getName());
     }
 
     private void showError(String msg) {
@@ -608,7 +748,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         boolean live = s == READY || s == SHOOTING;
         surfaceView.setVisibility(live ? View.VISIBLE : View.INVISIBLE);
         boxOverlay.setVisibility(live ? View.VISIBLE : View.GONE);
-        resultView.setVisibility(s == RESULT ? View.VISIBLE : View.GONE);
+        resultView.setVisibility(s == RESULT || s == GALLERY ? View.VISIBLE : View.GONE);
         switch (s) {
             case READY:
                 centerText.setText("");
@@ -624,7 +764,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                 break;
             case RESULT:
                 centerText.setText("");
-                bottomText.setText("SHUTTER = new wiggle    TRASH = exit");
+                bottomText.setText("SHUTTER = new wiggle    PLAY = gallery    TRASH = exit");
                 break;
             case ERROR:
                 topText.setText("WIGGLE 3D");
@@ -636,7 +776,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     private void updateReadyText() {
         topText.setText("WIGGLE 3D   frames " + frames + " (\u25C0\u25B6)   every "
                 + String.format(Locale.US, "%.1f", INTERVALS_MS[intervalIdx] / 1000f) + "s (\u25B2\u25BC)");
-        bottomText.setText("Put the subject in the box \u2022 SHUTTER = start \u2022 TRASH = exit");
+        bottomText.setText("Subject in the box \u2022 SHUTTER = start \u2022 PLAY or \u25CF = gallery \u2022 TRASH = exit");
     }
 
     private void beep(int toneType, int ms) {
