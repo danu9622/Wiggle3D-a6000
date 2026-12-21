@@ -62,6 +62,8 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     private SurfaceView surfaceView;
     private SurfaceHolder surfaceHolder;
     private boolean surfaceReady;
+    private boolean previewRunning;
+    private int startTries, shotRetries;
 
     private TextView topText, centerText, bottomText;
     private ImageView resultView;
@@ -176,10 +178,8 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         handler.removeCallbacksAndMessages(null);
         if (state == SHOOTING) state = READY;
         surfaceHolder.removeCallback(this);
-        if (camera != null) {
-            try { camera.stopPreview(); } catch (Throwable ignored) { }
-            camera = null;
-        }
+        stopPreview();
+        camera = null;
         if (cameraEx != null) {
             try {
                 cameraEx.setShutterListener(null);
@@ -203,16 +203,23 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
 
-    public void surfaceDestroyed(SurfaceHolder holder) { surfaceReady = false; }
+    public void surfaceDestroyed(SurfaceHolder holder) { surfaceReady = false; previewRunning = false; }
 
     private void startPreview() {
         if (camera == null || !surfaceReady) return;
         try {
             camera.setPreviewDisplay(surfaceHolder);
             camera.startPreview();
+            previewRunning = true;
         } catch (Throwable t) {
             Log.e("startPreview", t);
         }
+    }
+
+    private void stopPreview() {
+        previewRunning = false;
+        if (camera == null) return;
+        try { camera.stopPreview(); } catch (Throwable ignored) { }
     }
 
     // ------------------------------------------------------------------ keys
@@ -316,6 +323,23 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void startSequence() {
         if (cameraEx == null) return;
+        if (!previewRunning) {
+            // live view not back yet (e.g. right after the gallery or a result): start it and retry
+            startPreview();
+            if (startTries++ < 15) {
+                topText.setText("Starting camera...");
+                handler.postDelayed(new Runnable() {
+                    public void run() { if (state == READY) startSequence(); }
+                }, previewRunning ? 400 : 200);
+            } else {
+                Log.i("live view did not start");
+                startTries = 0;
+                topText.setText("Camera not ready - press the shutter again");
+            }
+            return;
+        }
+        startTries = 0;
+        shotRetries = 0;
         logMem("start");
         Log.i("start sequence: frames=" + frames + " interval=" + INTERVALS_MS[intervalIdx]);
         baselineFiles = listJpegs();
@@ -332,9 +356,19 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         shotsTaken++;
         try {
             cameraEx.burstableTakePicture();
+            previewRunning = false;
         } catch (Throwable t) {
-            Log.e("takePicture", t);
-            abortSequence("Could not take picture");
+            Log.e("takePicture (try " + (shotRetries + 1) + ")", t);
+            shotsTaken--;
+            if (shotRetries++ < 3) {
+                // usually live view wasn't running yet: restart it and try again
+                startPreview();
+                handler.postDelayed(new Runnable() {
+                    public void run() { takeShot(); }
+                }, 600);
+            } else {
+                abortSequence("Could not take picture - see WIGGLE/LOG.TXT");
+            }
         }
     }
 
@@ -360,6 +394,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
             startProcessing();
             return;
         }
+        shotRetries = 0;
         beep(ToneGenerator.TONE_PROP_BEEP, 150);
         handler.postDelayed(new Runnable() {
             public void run() { startPreview(); }
@@ -399,9 +434,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void startProcessing() {
         setState(PROCESSING);
-        if (camera != null) {
-            try { camera.stopPreview(); } catch (Throwable ignored) { }
-        }
+        stopPreview();
         final int n = frames;
         new Thread(new Runnable() {
             public void run() {
@@ -636,9 +669,6 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void openGallery(int startIdx) {
         clearPreview();
-        if (camera != null) {
-            try { camera.stopPreview(); } catch (Throwable ignored) { }
-        }
         File[] list = Log.dir().listFiles();
         ArrayList<File> gifs = new ArrayList<File>();
         if (list != null)
@@ -746,7 +776,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     private void setState(int s) {
         state = s;
         boolean live = s == READY || s == SHOOTING;
-        surfaceView.setVisibility(live ? View.VISIBLE : View.INVISIBLE);
+        surfaceView.setVisibility(live || s == GALLERY ? View.VISIBLE : View.INVISIBLE);
         boxOverlay.setVisibility(live ? View.VISIBLE : View.GONE);
         resultView.setVisibility(s == RESULT || s == GALLERY ? View.VISIBLE : View.GONE);
         switch (s) {
