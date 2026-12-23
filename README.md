@@ -9,10 +9,11 @@
 Unofficial PlayMemories-style app (built for the OpenMemories / PMCA-RE platform).
 Takes 2–6 shots while you slide the camera, lines them up on the subject and saves a looping GIF to the memory card.
 
-**Current version: v0.7.** Works on a real a6000.
+**Current version: v0.8.** Works on a real a6000.
 
 <details><summary>Changelog</summary>
 
+- **v0.8**: settings bar for shutter, aperture, ISO, EV and focus mode, plus half-press autofocus with a green/red focus box
 - **v0.7**: when the camera refuses a shot, shows why (card full / camera settings) and logs the camera settings
 - **v0.6**: makes sure live view is running before each shot
 - **v0.5**: in-app gallery
@@ -24,10 +25,10 @@ Takes 2–6 shots while you slide the camera, lines them up on the subject and s
 
 ## Install
 
-1. Download `release/Wiggle3D-v0.7.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
+1. Download `release/Wiggle3D-v0.8.apk`. On the camera: Menu → Setup → USB Connection → **MTP**. Charge the battery.
 2. Connect USB and run:
    ```
-   pmca-console install -f Wiggle3D-v0.7.apk
+   pmca-console install -f Wiggle3D-v0.8.apk
    ```
 3. Open it: Menu → Application List → **Wiggle 3D**.
 
@@ -35,18 +36,22 @@ To remove it later, look under Menu → Application List → Application Managem
 
 ## Use
 
+The bottom of the screen has a settings bar: **frames · interval · shutter · aperture · ISO · EV · focus**.
+
 | Button | Ready screen |
 |---|---|
-| ◀ ▶ | number of frames (2–6, default 4) |
-| ▲ ▼ / control wheel | seconds between shots (0.5–5 s) |
-| Half-press | autofocus |
+| ◀ ▶ | pick a setting in the bar (highlighted in yellow) |
+| Control wheel / ▲ ▼ | change the picked setting |
+| Half-press | autofocus on the box: it turns **green** when focused, **red** if it can't focus |
 | Shutter | start |
 | Trash / Menu | exit (or cancel during shooting) |
 | ▶ Play or centre button | open the gallery |
 
+Shutter speed and aperture follow the mode dial, like in the normal camera: in **M** you can change both, in **S** only the shutter, and in **A** only the aperture.
+
 **Gallery:** ◀ ▶ (or the control wheel) browse your saved wiggles, newest first. Trash and then the centre button deletes one. Play, Menu or a half-press of the shutter goes back to shooting.
 
-1. Use a tripod and slider. Put the camera in **M mode with manual focus**, so exposure and focus stay the same in every shot.
+1. Use a tripod and slider. Put the camera in **M mode**, so the exposure is the same in every shot. Focus with a half-press, or set focus to **MF** in the bar so it can't change between shots.
 2. Put the subject inside the yellow box in the middle.
 3. Press the shutter. After each shot you hear a beep and see **SLIDE >>>**. Slide the camera 1–2 cm (more for faraway scenes), then hold still before the next shot.
 4. After the last shot the app builds the GIF (about 5–20 s) and plays it on the screen.

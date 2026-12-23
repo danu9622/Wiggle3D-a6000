@@ -17,4 +17,6 @@ public class ScalarInput {
     public static final int ISV_KEY_S2 = 518;
     public static final int ISV_DIAL_1_CLOCKWISE = 525;
     public static final int ISV_DIAL_1_COUNTERCW = 526;
+    public static final int ISV_DIAL_2_CLOCKWISE = 528;
+    public static final int ISV_DIAL_2_COUNTERCW = 529;
 }

@@ -70,6 +70,14 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     private BoxOverlay boxOverlay;
 
     private int state = READY;
+
+    // settings bar: LEFT/RIGHT picks one, wheel / UP / DOWN changes it
+    private static final int SET_FRAMES = 0, SET_INTERVAL = 1, SET_SHUTTER = 2, SET_APERTURE = 3,
+            SET_ISO = 4, SET_EV = 5, SET_FOCUS = 6, SET_COUNT = 7;
+    private int selected = SET_FRAMES;
+    private TextView settingsText;
+    private String shutterLabel = "--", apertureLabel = "--", isoLabel = "--", evLabel = "--", focusLabel = "--";
+    private String focusMode = "";
     private int frames = 4;
     private int intervalIdx = 2;
     private int shotsTaken;
@@ -103,6 +111,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         SharedPreferences sp = getSharedPreferences("wiggle", Context.MODE_PRIVATE);
         frames = clamp(sp.getInt("frames", 4), MIN_FRAMES, MAX_FRAMES);
         intervalIdx = clamp(sp.getInt("interval", 2), 0, INTERVALS_MS.length - 1);
+        selected = clamp(sp.getInt("selected", SET_FRAMES), 0, SET_COUNT - 1);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -125,8 +134,17 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
         root.addView(topText, wrap(Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         centerText = label(40, Gravity.CENTER);
         root.addView(centerText, wrap(Gravity.CENTER));
-        bottomText = label(16, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        root.addView(bottomText, wrap(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        android.widget.LinearLayout bottom = new android.widget.LinearLayout(this);
+        bottom.setOrientation(android.widget.LinearLayout.VERTICAL);
+        bottom.setGravity(Gravity.CENTER_HORIZONTAL);
+        settingsText = label(16, Gravity.CENTER_HORIZONTAL);
+        settingsText.setBackgroundColor(0x99000000);
+        bottom.addView(settingsText, new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bottomText = label(13, Gravity.CENTER_HORIZONTAL);
+        bottom.addView(bottomText, new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(bottom, wrap(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
 
         setContentView(root);
     }
@@ -241,9 +259,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                 return true;
             case ScalarInput.ISV_KEY_S1_1:
                 if (state == GALLERY) { closeGallery(); return true; }
-                if (state == READY && camera != null) {
-                    try { camera.autoFocus(null); } catch (Throwable t) { Log.e("af", t); }
-                }
+                if (state == READY && event.getRepeatCount() == 0) startAutoFocus();
                 return true;
             case ScalarInput.ISV_KEY_S1_2:
                 return true;
@@ -259,22 +275,24 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                 else if (state == GALLERY && deleteArmed) deleteCurrentGif();
                 return true;
             case ScalarInput.ISV_KEY_LEFT:
-                if (state == READY) { frames = clamp(frames - 1, MIN_FRAMES, MAX_FRAMES); saveSettings(); updateReadyText(); }
+                if (state == READY) { selected = (selected + SET_COUNT - 1) % SET_COUNT; saveSettings(); updateSettingsBar(); }
                 else if (state == GALLERY) showGalleryItem(galleryIdx - 1);
                 return true;
             case ScalarInput.ISV_KEY_RIGHT:
-                if (state == READY) { frames = clamp(frames + 1, MIN_FRAMES, MAX_FRAMES); saveSettings(); updateReadyText(); }
+                if (state == READY) { selected = (selected + 1) % SET_COUNT; saveSettings(); updateSettingsBar(); }
                 else if (state == GALLERY) showGalleryItem(galleryIdx + 1);
                 return true;
             case ScalarInput.ISV_KEY_UP:
             case ScalarInput.ISV_DIAL_1_CLOCKWISE:
-                if (state == READY) { intervalIdx = clamp(intervalIdx + 1, 0, INTERVALS_MS.length - 1); saveSettings(); updateReadyText(); }
-                else if (state == GALLERY && sc == ScalarInput.ISV_DIAL_1_CLOCKWISE) showGalleryItem(galleryIdx + 1);
+            case ScalarInput.ISV_DIAL_2_CLOCKWISE:
+                if (state == READY) changeSetting(+1);
+                else if (state == GALLERY && sc != ScalarInput.ISV_KEY_UP) showGalleryItem(galleryIdx + 1);
                 return true;
             case ScalarInput.ISV_KEY_DOWN:
             case ScalarInput.ISV_DIAL_1_COUNTERCW:
-                if (state == READY) { intervalIdx = clamp(intervalIdx - 1, 0, INTERVALS_MS.length - 1); saveSettings(); updateReadyText(); }
-                else if (state == GALLERY && sc == ScalarInput.ISV_DIAL_1_COUNTERCW) showGalleryItem(galleryIdx - 1);
+            case ScalarInput.ISV_DIAL_2_COUNTERCW:
+                if (state == READY) changeSetting(-1);
+                else if (state == GALLERY && sc != ScalarInput.ISV_KEY_DOWN) showGalleryItem(galleryIdx - 1);
                 return true;
             default:
                 return super.onKeyDown(keyCode, event);
@@ -299,9 +317,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
                 }
                 return true;
             case ScalarInput.ISV_KEY_S1_1:
-                if (state == READY && camera != null) {
-                    try { camera.cancelAutoFocus(); } catch (Throwable ignored) { }
-                }
+                if (state == READY) stopAutoFocus();
                 return true;
             case ScalarInput.ISV_KEY_PLAY:
             case ScalarInput.ISV_KEY_S1_2:
@@ -313,6 +329,8 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
             case ScalarInput.ISV_KEY_DOWN:
             case ScalarInput.ISV_DIAL_1_CLOCKWISE:
             case ScalarInput.ISV_DIAL_1_COUNTERCW:
+            case ScalarInput.ISV_DIAL_2_CLOCKWISE:
+            case ScalarInput.ISV_DIAL_2_COUNTERCW:
                 return true;
             default:
                 return super.onKeyUp(keyCode, event);
@@ -804,6 +822,8 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void setState(int s) {
         state = s;
+        if (settingsText != null && s != READY) settingsText.setVisibility(View.GONE);
+        if (boxOverlay != null) boxOverlay.setColor(Color.YELLOW);
         boolean live = s == READY || s == SHOOTING;
         surfaceView.setVisibility(live || s == GALLERY ? View.VISIBLE : View.INVISIBLE);
         boxOverlay.setVisibility(live ? View.VISIBLE : View.GONE);
@@ -833,9 +853,195 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     private void updateReadyText() {
-        topText.setText("WIGGLE 3D   frames " + frames + " (\u25C0\u25B6)   every "
-                + String.format(Locale.US, "%.1f", INTERVALS_MS[intervalIdx] / 1000f) + "s (\u25B2\u25BC)");
-        bottomText.setText("Subject in the box \u2022 SHUTTER = start \u2022 PLAY or \u25CF = gallery \u2022 TRASH = exit");
+        topText.setText("WIGGLE 3D");
+        bottomText.setText("\u25C0\u25B6 pick \u2022 wheel/\u25B2\u25BC change \u2022 half-press = focus \u2022 PLAY = gallery \u2022 TRASH = exit");
+        readCameraSettings();
+        updateSettingsBar();
+    }
+
+    // ------------------------------------------------------------------ camera settings
+
+    private void updateSettingsBar() {
+        if (settingsText == null) return;
+        if (state != READY) { settingsText.setVisibility(View.GONE); return; }
+        settingsText.setVisibility(View.VISIBLE);
+        String[] items = {
+                frames + " frames",
+                String.format(Locale.US, "%.1fs", INTERVALS_MS[intervalIdx] / 1000f),
+                shutterLabel, apertureLabel, isoLabel, evLabel, focusLabel };
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        for (int i = 0; i < items.length; i++) {
+            if (i > 0) sb.append("   ");
+            int start = sb.length();
+            sb.append(" ").append(items[i]).append(" ");
+            if (i == selected) {
+                sb.setSpan(new android.text.style.BackgroundColorSpan(0xFFFFB300), start, sb.length(), 0);
+                sb.setSpan(new android.text.style.ForegroundColorSpan(Color.BLACK), start, sb.length(), 0);
+            }
+        }
+        settingsText.setText(sb);
+    }
+
+    /** Reads shutter / aperture / ISO / EV / focus from the camera for the settings bar. */
+    private void readCameraSettings() {
+        if (camera == null || cameraEx == null) return;
+        try {
+            Camera.Parameters params = camera.getParameters();
+            CameraEx.ParametersModifier mod = cameraEx.createParametersModifier(params);
+            try {
+                android.util.Pair ss = mod.getShutterSpeed();
+                int num = (Integer) ss.first, den = (Integer) ss.second;
+                if (num == 1 && den > 1) shutterLabel = "1/" + den;
+                else if (den == 1) shutterLabel = num + "\"";
+                else shutterLabel = String.format(Locale.US, "%.1f\"", num / (float) den);
+            } catch (Throwable t) { shutterLabel = "--"; }
+            try {
+                int a = mod.getAperture();
+                apertureLabel = a > 0 ? "f/" + (a % 100 == 0 ? String.valueOf(a / 100)
+                        : String.format(Locale.US, "%.1f", a / 100f)) : "f/--";
+            } catch (Throwable t) { apertureLabel = "f/--"; }
+            try {
+                int iso = mod.getISOSensitivity();
+                isoLabel = iso == 0 ? "ISO AUTO" : "ISO " + iso;
+            } catch (Throwable t) { isoLabel = "ISO --"; }
+            try {
+                float ev = params.getExposureCompensation() * params.getExposureCompensationStep();
+                evLabel = String.format(Locale.US, "%s%.1f EV", ev > 0 ? "+" : (ev < 0 ? "" : "\u00B1"), ev);
+            } catch (Throwable t) { evLabel = "EV --"; }
+            try {
+                focusMode = params.getFocusMode();
+                focusLabel = focusName(focusMode);
+            } catch (Throwable t) { focusLabel = "--"; }
+        } catch (Throwable t) {
+            Log.e("readCameraSettings", t);
+        }
+    }
+
+    private static String focusName(String mode) {
+        if (mode == null) return "--";
+        if (mode.equals("manual")) return "MF";
+        if (mode.equals("dmf")) return "DMF";
+        if (mode.equals("auto")) return "AF-S";
+        if (mode.equals("continuous-picture") || mode.equals("continuous-video")) return "AF-C";
+        return mode.toUpperCase(Locale.US);
+    }
+
+    private boolean isManualFocus() {
+        return "manual".equals(focusMode);
+    }
+
+    private void changeSetting(int dir) {
+        switch (selected) {
+            case SET_FRAMES:
+                frames = clamp(frames + dir, MIN_FRAMES, MAX_FRAMES);
+                saveSettings();
+                break;
+            case SET_INTERVAL:
+                intervalIdx = clamp(intervalIdx + dir, 0, INTERVALS_MS.length - 1);
+                saveSettings();
+                break;
+            default:
+                changeCameraSetting(dir);
+                return;
+        }
+        updateSettingsBar();
+    }
+
+    private void changeCameraSetting(int dir) {
+        if (camera == null || cameraEx == null) return;
+        String what = "";
+        try {
+            switch (selected) {
+                case SET_SHUTTER:
+                    what = "shutter speed";
+                    if (dir > 0) cameraEx.decrementShutterSpeed(); else cameraEx.incrementShutterSpeed();
+                    break;
+                case SET_APERTURE:
+                    what = "aperture";
+                    if (dir > 0) cameraEx.incrementAperture(); else cameraEx.decrementAperture();
+                    break;
+                case SET_ISO: {
+                    what = "ISO";
+                    Camera.Parameters params = camera.getParameters();
+                    CameraEx.ParametersModifier mod = cameraEx.createParametersModifier(params);
+                    java.util.List list = mod.getSupportedISOSensitivities();
+                    int cur = mod.getISOSensitivity();
+                    int idx = list.indexOf(Integer.valueOf(cur));
+                    int next = clamp((idx < 0 ? 0 : idx) + dir, 0, list.size() - 1);
+                    mod.setISOSensitivity((Integer) list.get(next));
+                    camera.setParameters(params);
+                    break;
+                }
+                case SET_EV: {
+                    what = "exposure compensation";
+                    Camera.Parameters params = camera.getParameters();
+                    params.setExposureCompensation(clamp(params.getExposureCompensation() + dir,
+                            params.getMinExposureCompensation(), params.getMaxExposureCompensation()));
+                    camera.setParameters(params);
+                    break;
+                }
+                case SET_FOCUS: {
+                    what = "focus mode";
+                    Camera.Parameters params = camera.getParameters();
+                    java.util.List<String> modes = params.getSupportedFocusModes();
+                    java.util.ArrayList<String> useful = new java.util.ArrayList<String>();
+                    for (String m : modes) if (m.equals("auto") || m.equals("manual") || m.equals("dmf")) useful.add(m);
+                    if (useful.isEmpty()) useful.addAll(modes);
+                    int idx = useful.indexOf(params.getFocusMode());
+                    params.setFocusMode(useful.get(((idx < 0 ? 0 : idx) + dir + useful.size()) % useful.size()));
+                    camera.setParameters(params);
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            Log.e("change " + what, t);
+            topText.setText("Can't change " + what + " here - try mode dial M");
+        }
+        // the camera applies changes asynchronously, so read them back a moment later
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                if (state == READY) { readCameraSettings(); updateSettingsBar(); }
+            }
+        }, 150);
+    }
+
+    // ------------------------------------------------------------------ focus
+
+    private void startAutoFocus() {
+        if (camera == null) return;
+        readCameraSettings();
+        if (isManualFocus()) {
+            boxOverlay.setColor(Color.YELLOW);
+            topText.setText("MF - turn the focus ring (or switch focus to AF-S in the bar)");
+            return;
+        }
+        boxOverlay.setColor(Color.WHITE);
+        topText.setText("Focusing...");
+        try {
+            camera.autoFocus(new Camera.AutoFocusCallback() {
+                public void onAutoFocus(final boolean success, Camera cam) {
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (state != READY) return;
+                            boxOverlay.setColor(success ? Color.GREEN : Color.RED);
+                            topText.setText(success ? "\u25CF FOCUSED" : "\u2715 Could not focus - try a spot with more contrast");
+                            if (success) beep(ToneGenerator.TONE_PROP_BEEP, 60);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            Log.e("autoFocus", t);
+            topText.setText("Autofocus not available");
+        }
+    }
+
+    private void stopAutoFocus() {
+        if (camera != null) {
+            try { camera.cancelAutoFocus(); } catch (Throwable ignored) { }
+        }
+        boxOverlay.setColor(Color.YELLOW);
+        if (state == READY) topText.setText("WIGGLE 3D");
     }
 
     private void beep(int toneType, int ms) {
@@ -847,7 +1053,7 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void saveSettings() {
         getSharedPreferences("wiggle", Context.MODE_PRIVATE).edit()
-                .putInt("frames", frames).putInt("interval", intervalIdx).commit();
+                .putInt("frames", frames).putInt("interval", intervalIdx).putInt("selected", selected).commit();
     }
 
     private TextView label(int sizeSp, int gravity) {
@@ -897,6 +1103,10 @@ public class WiggleActivity extends Activity implements SurfaceHolder.Callback, 
     /** Draws the subject box in the middle of the live view. */
     private static class BoxOverlay extends View {
         private final Paint p = new Paint();
+
+        void setColor(int c) {
+            if (p.getColor() != c) { p.setColor(c); invalidate(); }
+        }
 
         BoxOverlay(Context c) {
             super(c);
