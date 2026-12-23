@@ -1,17 +1,13 @@
 # Wiggle 3D – in-camera wiggle GIFs for the Sony a6000
 
+<p align="center">
+  <img src="examples/wiggle-1.gif" width="49%" alt="Wiggle 3D example: friends at a table">
+  <img src="examples/wiggle-2.gif" width="49%" alt="Wiggle 3D example: two people">
+</p>
+<p align="center"><i>Shot on a Sony a6000 with Wiggle 3D. The camera saved these GIFs as they are, with no editing on a PC. More in <a href="examples/">examples/</a>.</i></p>
+
 Unofficial PlayMemories-style app (built for the OpenMemories / PMCA-RE platform).
 Takes 2–6 shots while you slide the camera, lines them up on the subject and saves a looping GIF to the memory card.
-
-## Examples
-
-Shot on a Sony a6000 with Wiggle 3D. The camera saved these GIFs as they are, with no editing on a PC.
-
-<p align="center">
-  <img src="examples/wiggle-1.gif" width="32%" alt="Wiggle example 1">
-  <img src="examples/wiggle-2.gif" width="32%" alt="Wiggle example 2">
-  <img src="examples/wiggle-3.gif" width="32%" alt="Wiggle example 3">
-</p>
 
 **Current version: v0.7.** Works on a real a6000.
 
