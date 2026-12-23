@@ -3,7 +3,28 @@
 Unofficial PlayMemories-style app (built for the OpenMemories / PMCA-RE platform).
 Takes 2–6 shots while you slide the camera, lines them up on the subject and saves a looping GIF to the memory card.
 
-**Status: v0.7.** Logs card space and camera settings when a shot is refused. v0.6: In-app gallery (v0.5); v0.6 makes sure live view is running before each shot, which fixes "Could not take picture". Shooting confirmed working on an a6000. v0.4 reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory, and its preview API returns nothing on the a6000).
+## Examples
+
+Shot on a Sony a6000 with Wiggle 3D. The camera saved these GIFs as they are, with no editing on a PC.
+
+<p align="center">
+  <img src="examples/wiggle-1.gif" width="32%" alt="Wiggle example 1">
+  <img src="examples/wiggle-2.gif" width="32%" alt="Wiggle example 2">
+  <img src="examples/wiggle-3.gif" width="32%" alt="Wiggle example 3">
+</p>
+
+**Current version: v0.7.** Works on a real a6000.
+
+<details><summary>Changelog</summary>
+
+- **v0.7**: when the camera refuses a shot, shows why (card full / camera settings) and logs the camera settings
+- **v0.6**: makes sure live view is running before each shot
+- **v0.5**: in-app gallery
+- **v0.4**: reads the new JPEGs straight from DCIM at 1/8 size (the camera gives apps only 24 MB of memory)
+- **v0.2–0.3**: lower memory use
+- **v0.1**: first version
+
+</details>
 
 ## Install
 
